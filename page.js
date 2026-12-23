@@ -1,57 +1,70 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { supabase, emailFor } from '@/lib/supabase';
-import Dashboard from '@/components/Dashboard';
+import { useParams } from 'next/navigation';
+import Link from 'next/link';
+import { supabase } from '@/lib/supabase';
 
-export default function Home() {
-  const [session, setSession] = useState(undefined);
-  const [mode, setMode] = useState('login');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+export default function DocPage() {
+  const { id } = useParams();
+  const [doc, setDoc] = useState(null);
+  const [url, setUrl] = useState('');
+  const [msg, setMsg] = useState('Loading…');
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
-    return () => sub.subscription.unsubscribe();
-  }, []);
+    (async () => {
+      const { data } = await supabase.from('documents').select('*').eq('id', id).single();
+      if (!data) return setMsg('Not found. Log in on the home page first.');
+      setDoc(data);
+      const { data: s } = await supabase.storage.from('vault').createSignedUrl(data.file_path, 3600);
+      setUrl(s?.signedUrl || '');
+    })();
+  }, [id]);
 
-  async function submit(e) {
-    e.preventDefault();
-    setError('');
-    const email = emailFor(username);
-    const { error: err } = mode === 'register'
-      ? await supabase.auth.signUp({ email, password })
-      : await supabase.auth.signInWithPassword({ email, password });
-    if (err) setError(err.message);
+  async function fileBlob() {
+    const res = await fetch(url);
+    return res.blob();
   }
 
-  if (session === undefined) return <p className="center muted">Loading…</p>;
-  if (session) return <Dashboard user={session.user} />;
+  async function download() {
+    const blob = await fileBlob();
+    const ext = doc.file_name.includes('.') ? doc.file_name.slice(doc.file_name.lastIndexOf('.')) : '';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = doc.label.endsWith(ext) ? doc.label : doc.label + ext;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  async function share() {
+    const blob = await fileBlob();
+    const file = new File([blob], doc.file_name, { type: doc.mime || blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: doc.label }); } catch (e) { /* cancelled */ }
+    } else {
+      await navigator.clipboard.writeText(url);
+      setMsg('Link copied. It works for one hour.');
+    }
+  }
+
+  if (!doc) return <p className="center muted">{msg}</p>;
 
   return (
-    <div className="narrow">
-      <div className="hero" style={{ display: 'block' }}>
-        <h1>Document Vault</h1>
-        <p>Your family's papers, safe in one place.</p>
-      </div>
-      <form className="card" onSubmit={submit}>
-        <h2>{mode === 'register' ? 'Create your account' : 'Welcome back'}</h2>
-        <label>Username
-          <input value={username} onChange={e => setUsername(e.target.value)} required autoComplete="username" />
-        </label>
-        <label>Password (min 6 characters)
-          <input type="password" minLength={6} value={password} onChange={e => setPassword(e.target.value)} required
-            autoComplete={mode === 'register' ? 'new-password' : 'current-password'} />
-        </label>
-        <div className="row2">
-          <button type="submit">{mode === 'register' ? 'Register' : 'Log in'}</button>
-          <button type="button" className="ghost" onClick={() => setMode(mode === 'register' ? 'login' : 'register')}>
-            {mode === 'register' ? 'Log in' : 'Register'}
-          </button>
+    <div className="wrap">
+      <Link href="/" className="btn ghost">&larr; Back</Link>
+      <div className="card view">
+        <h2>{doc.label}</h2>
+        <div className="meta">{doc.file_name} · {new Date(doc.created_at).toLocaleDateString('en-IN')}</div>
+        {url && (doc.mime?.startsWith('image/')
+          ? <img src={url} alt={doc.label} />
+          : <iframe src={url} title={doc.label} />)}
+        <div className="acts">
+          <button type="button" onClick={download}>Download</button>
+          <button type="button" className="ghost" onClick={share}>Share</button>
         </div>
-        {error && <p className="error">{error}</p>}
-      </form>
+        {msg && doc && <p className="muted">{msg}</p>}
+      </div>
     </div>
   );
 }
